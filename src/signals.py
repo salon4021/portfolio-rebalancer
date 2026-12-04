@@ -145,9 +145,9 @@ def evaluate_future_cloud_dip(item: WatchItem, ohlcv: pd.DataFrame) -> Optional[
 
     c = float(closes[-1])
     signal_price = round(fm * 0.95, 2)
-    below = c <= fm * 0.95
-    oversold = (rsi <= 30.0) or (c < bb_lower)
-    triggered = below and oversold
+    below = bool(c <= fm * 0.95)
+    oversold = bool((rsi <= 30.0) or (c < bb_lower))
+    triggered = bool(below and oversold)
 
     # 스토캐스틱 Slow %K(14, 3) (cloud_scan.js 32-34행과 동일)
     k_raw: list[float] = []
@@ -160,10 +160,10 @@ def evaluate_future_cloud_dip(item: WatchItem, ohlcv: pd.DataFrame) -> Optional[
     k0 = sk[-1]
     k1 = sk[-2]
     was_low = any(x < 20.0 for x in sk[-4:])
-    bottom_ok = was_low and (k0 > k1)
+    bottom_ok = bool(was_low and (k0 > k1))
 
     ma60 = float(np.mean(closes[n - 60 : n]))
-    above_ma60 = c > ma60
+    above_ma60 = bool(c > ma60)
     ma60_gap = (c / ma60 - 1.0) * 100.0 if ma60 > 0 else 0.0
 
     if triggered:
