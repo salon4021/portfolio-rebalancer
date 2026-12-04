@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Portfolio Rebalancer — GitHub one-click deploy script
@@ -28,7 +28,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -138,14 +138,17 @@ $FullRepo = "$Owner/$RepoName"
 # ── 5. Push to GitHub ─────────────────────────────────────────────────────────
 
 Write-Step "5/7  Pushing repository to GitHub"
-$remoteUrl = git remote get-url origin 2>&1
-if ($LASTEXITCODE -ne 0 -or -not $remoteUrl) {
+$remotes = @(git remote)
+if ($remotes -notcontains "origin") {
     Write-Host "  Remote 'origin' not found — creating public repo and pushing..."
     gh repo create $RepoName --public --source=. --remote=origin --push
+    if ($LASTEXITCODE -ne 0) { Write-Fail "gh repo create failed"; exit 1 }
     Write-Ok "Repo created and pushed: https://github.com/$FullRepo"
 } else {
+    $remoteUrl = git remote get-url origin
     Write-Host "  Remote 'origin' already set to: $remoteUrl"
     git push -u origin main
+    if ($LASTEXITCODE -ne 0) { Write-Fail "git push failed"; exit 1 }
     Write-Ok "Pushed to existing remote"
 }
 
@@ -180,7 +183,7 @@ Write-Step "7/7  Enabling GitHub Pages"
 $pagesBody = '{"build_type":"workflow"}'
 $tmpFile = [System.IO.Path]::GetTempFileName()
 try {
-    $pagesBody | Out-File -FilePath $tmpFile -Encoding utf8 -NoNewline
+    [System.IO.File]::WriteAllText($tmpFile, $pagesBody, (New-Object System.Text.UTF8Encoding($false)))
     $pagesResult = gh api --method POST "repos/$FullRepo/pages" --input $tmpFile 2>&1
     if ($LASTEXITCODE -eq 0) {
         Write-Ok "GitHub Pages enabled (workflow-based)"
