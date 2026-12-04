@@ -1,9 +1,7 @@
 name: Weekly Portfolio Rebalance Report
 
 on:
-  schedule:
-    # 매주 월요일 오전 08:30 KST (= 일요일 23:30 UTC)
-    - cron: "30 23 * * 0"
+  # 해외 IP에서 토스 OpenAPI 차단으로 오탐 방지를 위해 자동 크론은 로컬 PC 스케줄러에서 실행
   workflow_dispatch:
 
 jobs:

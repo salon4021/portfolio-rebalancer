@@ -1,9 +1,7 @@
 name: Hourly Monitor & Encrypted Dashboard Deploy
 
 on:
-  schedule:
-    # 매시간 15분에 손절·구름신호 감시 + 암호화 대시보드 자동 갱신 배포
-    - cron: "15 * * * *"
+  # 해외 IP에서 토스 OpenAPI 차단으로 오탐 방지를 위해 자동 크론은 로컬 PC 스케줄러에서 실행
   workflow_dispatch:
 
 permissions:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from typing import Optional
 
@@ -113,7 +114,12 @@ class TossClient:
                 )
             resp.raise_for_status()
             return resp.json()
-        except Exception:
+        except requests.HTTPError as exc:
+            code = exc.response.status_code if exc.response is not None else "HTTP"
+            print(f"[TossClient] {path} 호출 실패 (status={code})", file=sys.stderr)
+            return None
+        except Exception as exc:
+            print(f"[TossClient] {path} 호출 오류 ({type(exc).__name__})", file=sys.stderr)
             return None
 
     def get_usd_krw_rate(self) -> Optional[float]:
