@@ -1,0 +1,12 @@
+.env
+service_account.json
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.log
+local_state.json
+dashboard.html
+dist/
+esset_export_*.csv

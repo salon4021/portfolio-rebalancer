@@ -1,0 +1,9 @@
+requests>=2.31.0
+yfinance>=0.2.40
+pandas>=2.1.0
+numpy>=1.26.0
+gspread>=6.0.0
+google-auth>=2.29.0
+python-dotenv>=1.0.1
+FinanceDataReader>=0.9.90
+cryptography>=42.0.0
