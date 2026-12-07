@@ -40,11 +40,19 @@ $weeklyAction = New-ScheduledTaskAction -Execute "powershell.exe" `
 
 $weeklyTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At "08:30"
 
+$sundayAction = New-ScheduledTaskAction -Execute "powershell.exe" `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$SyncScript`" -Mode sunday-summary" `
+    -WorkingDirectory $Root
+
+$sundayTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At "20:00"
+
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 
 Register-ScheduledTask -TaskName "PortfolioRebalancer_Hourly" -Action $hourlyAction -Trigger $hourlyTrigger -Settings $settings -Force | Out-Null
 Register-ScheduledTask -TaskName "PortfolioRebalancer_Weekly" -Action $weeklyAction -Trigger $weeklyTrigger -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskName "PortfolioRebalancer_SundaySummary" -Action $sundayAction -Trigger $sundayTrigger -Settings $settings -Force | Out-Null
 
 Write-Host "[OK] Windows 작업 스케줄러 등록 완료:" -ForegroundColor Green
-Write-Host "  - PortfolioRebalancer_Hourly : 매시간 15분 (토스 실시간 감시 + 암호화 웹 대시보드 자동 배포)"
-Write-Host "  - PortfolioRebalancer_Weekly : 매주 월요일 08:30 (주간 리밸런싱 리포트 발송)"
+Write-Host "  - PortfolioRebalancer_Hourly        : 평일(월~금) 매시간 15분 (토·일 자동 무음)"
+Write-Host "  - PortfolioRebalancer_SundaySummary : 매주 일요일 20:00 (종합 이슈 브리핑 발송)"
+Write-Host "  - PortfolioRebalancer_Weekly        : 매주 월요일 08:30 (주간 리밸런싱 리포트 발송)"

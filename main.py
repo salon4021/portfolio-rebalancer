@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import sys
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -13,13 +14,47 @@ from src.models import AlertRecord, CloudSignalResult
 from src.notifier import (
     format_cloud_signal_alert,
     format_stop_loss_alert,
+    format_sunday_issues_summary,
     format_weekly_report,
     send_telegram_message,
 )
 from src.portfolio import evaluate_portfolio
 from src.sheets_client import create_store_from_env
-from src.signals import evaluate_cloud_signal, is_in_cooldown
+from src.signals import FutureCloudScanResult, evaluate_cloud_signal, evaluate_future_cloud_dip, is_in_cooldown
 from src.taa_regime import assess_current_regime
+
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def is_kst_weekend(now_utc: Optional[datetime.datetime] = None) -> bool:
+    """KST 기준 토요일(5) 또는 일요일(6) 여부 반환."""
+    ref = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=datetime.timezone.utc)
+    return ref.astimezone(KST).weekday() >= 5
+
+
+def filter_recent_alerts(
+    history: list[AlertRecord],
+    days: int = 7,
+    now_utc: Optional[datetime.datetime] = None,
+) -> list[AlertRecord]:
+    """최근 N일 이내 발송된 알림 이력만 필터링."""
+    ref = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=datetime.timezone.utc)
+    cutoff = ref - datetime.timedelta(days=days)
+    recent: list[AlertRecord] = []
+    for rec in history:
+        try:
+            ts = datetime.datetime.fromisoformat(rec.timestamp_iso)
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=datetime.timezone.utc)
+            if ts >= cutoff:
+                recent.append(rec)
+        except ValueError:
+            continue
+    return recent
 
 
 def run_weekly(dry_run: bool = False) -> None:
@@ -42,7 +77,8 @@ def run_weekly(dry_run: bool = False) -> None:
     send_telegram_message(msg, dry_run=dry_run)
 
 
-def run_monitor(dry_run: bool = False) -> None:
+def run_sunday_summary(dry_run: bool = False) -> None:
+    """매주 일요일 20:00 KST 종합 이슈 압축 브리핑 발송."""
     store = create_store_from_env()
     holdings = store.load_holdings()
     watchlist = [w for w in store.load_watchlist() if w.enabled]
@@ -50,7 +86,51 @@ def run_monitor(dry_run: bool = False) -> None:
     history = store.load_alert_history()
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    today_str = now_utc.astimezone(datetime.timezone(datetime.timedelta(hours=9))).strftime("%Y-%m-%d %H:%M KST")
+    as_of_kst = now_utc.astimezone(KST).strftime("%Y-%m-%d %H:%M KST")
+
+    fx_rate = get_usd_krw_rate()
+    prices = fetch_prices_for_holdings(holdings)
+    regime = assess_current_regime()
+
+    report = evaluate_portfolio(
+        holdings=holdings,
+        prices_native=prices,
+        exchange_rate_krw=fx_rate,
+        config=config,
+        regime=regime,
+    )
+
+    cloud_scans: list[FutureCloudScanResult] = []
+    for item in watchlist:
+        ohlcv = fetch_daily_ohlcv(item.ticker, item.category, period_days=160)
+        res = evaluate_future_cloud_dip(item, ohlcv)
+        if res is not None:
+            cloud_scans.append(res)
+
+    recent_alerts = filter_recent_alerts(history, days=7, now_utc=now_utc)
+    msg = format_sunday_issues_summary(
+        report=report,
+        cloud_scans=cloud_scans,
+        recent_alerts=recent_alerts,
+        as_of_kst=as_of_kst,
+    )
+    send_telegram_message(msg, dry_run=dry_run)
+
+
+def run_monitor(dry_run: bool = False, force: bool = False) -> None:
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    today_str = now_utc.astimezone(KST).strftime("%Y-%m-%d %H:%M KST")
+
+    # KST 기준 토·일 완전 무음 (일요일 20시 sunday-summary만 별도 발송)
+    if not force and is_kst_weekend(now_utc):
+        print(f"[{today_str}] 주말(토·일) 무음 정책으로 monitor 알림을 건너뜁니다.")
+        return
+
+    store = create_store_from_env()
+    holdings = store.load_holdings()
+    watchlist = [w for w in store.load_watchlist() if w.enabled]
+    config = store.load_config()
+    history = store.load_alert_history()
 
     fx_rate = get_usd_krw_rate()
     prices = fetch_prices_for_holdings(holdings)
@@ -127,14 +207,22 @@ def run_monitor(dry_run: bool = False) -> None:
 def main() -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(description="포트폴리오 리밸런싱·손절·구름신호 알림기")
-    parser.add_argument("--mode", choices=["weekly", "monitor"], required=True, help="실행 모드")
+    parser.add_argument(
+        "--mode",
+        choices=["weekly", "monitor", "sunday-summary"],
+        required=True,
+        help="실행 모드",
+    )
     parser.add_argument("--dry-run", action="store_true", help="텔레그램 미발송, 콘솔 출력만 수행")
+    parser.add_argument("--force", action="store_true", help="주말 무음 정책을 무시하고 monitor 강제 실행")
     args = parser.parse_args()
 
     if args.mode == "weekly":
         run_weekly(dry_run=args.dry_run)
+    elif args.mode == "sunday-summary":
+        run_sunday_summary(dry_run=args.dry_run)
     else:
-        run_monitor(dry_run=args.dry_run)
+        run_monitor(dry_run=args.dry_run, force=args.force)
     return 0
 
 

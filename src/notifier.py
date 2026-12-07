@@ -2,12 +2,14 @@
 """텔레그램 메시지 포매팅 및 발송 클라이언트."""
 from __future__ import annotations
 
+import datetime
 import os
 from typing import Optional
 
 import requests
 
-from src.models import CloudSignalResult, EvaluatedHolding, PortfolioReport
+from src.models import AlertRecord, CloudSignalResult, EvaluatedHolding, PortfolioReport
+from src.signals import FutureCloudScanResult
 
 TELEGRAM_MAX_LEN = 4000
 
@@ -123,6 +125,91 @@ def format_cloud_signal_alert(signals: list[CloudSignalResult], as_of_date: str)
             f"\n  신호: {s.detail}"
             f"\n  권장 진입: {_fmt_krw(s.suggested_buy_krw)} ({qty_txt})"
         )
+    return "\n".join(lines)
+
+
+def format_sunday_issues_summary(
+    report: PortfolioReport,
+    cloud_scans: list[FutureCloudScanResult],
+    recent_alerts: list[AlertRecord],
+    as_of_kst: str,
+    near_threshold_pct: float = 5.0,
+) -> str:
+    """매주 일요일 20:00 KST 종합 이슈 압축 브리핑 생성 (이슈 없는 종목은 생략)."""
+    invest_gap = report.actual_invest_ratio_pct - report.applied_invest_ratio_pct
+    if invest_gap > 2.0:
+        gap_txt = f"투자 {invest_gap:+.1f}%p 초과(현금확보 권장)"
+    elif invest_gap < -2.0:
+        gap_txt = f"현금 {abs(invest_gap):.1f}%p 여유(매수 여력)"
+    else:
+        gap_txt = "권장 비율 범위 이내"
+
+    lines: list[str] = [
+        f"📌 [일요일 종합 이슈 브리핑] {as_of_kst}",
+        "━━━━━━━━━━━━━━━━━━",
+        f"💰 전체자산: {_fmt_krw(report.total_asset_krw)} (환율 {report.exchange_rate_krw:,.1f}원)",
+        f"  • 투자 {report.actual_invest_ratio_pct:.1f}% ({report.invest_pnl_pct:+.1f}%) / 현금 {report.actual_cash_ratio_pct:.1f}%",
+        f"  • TAA 국면: {report.regime.regime_label} ({report.regime.score}점) → 권장 {report.applied_invest_ratio_pct:.0f}:{report.applied_cash_ratio_pct:.0f} | {gap_txt}",
+    ]
+
+    if report.rebalance_suspended_reason:
+        lines.append(f"  ⚠️ 리밸런싱 보류: {report.rebalance_suspended_reason}")
+
+    # 1) 🚨 손절선 이탈 이슈
+    sl_items = sorted(
+        [e for e in report.holdings if e.is_stop_loss_triggered],
+        key=lambda x: x.pnl_pct,
+    )
+    lines.append("")
+    if sl_items:
+        lines.append(f"🚨 손절선 도달 이슈 ({len(sl_items)}건)")
+        for e in sl_items:
+            lines.append(
+                f"  • {e.holding.name}({e.holding.account or e.holding.ticker}): "
+                f"{e.pnl_pct:+.1f}% (기준 {e.effective_stop_loss_pct:+.1f}%)"
+            )
+    else:
+        lines.append("✅ 손절선 도달 종목 없음")
+
+    # 2) ⚖️ 리밸런싱 필요 종목 (매수/매도만)
+    rebal_items = [e for e in report.holdings if e.action in {"매수", "매도"}]
+    lines.append("")
+    if rebal_items:
+        lines.append(f"⚖️ 리밸런싱 필요 ({len(rebal_items)}건)")
+        for e in rebal_items:
+            lines.append(
+                f"  • {e.holding.name}: {e.action} {_fmt_qty(e.suggested_qty, e.holding.category)} ({e.diff_krw:+,.0f}원)"
+            )
+    else:
+        lines.append("✅ 리밸런싱 매매 필요 종목 없음")
+
+    # 3) ☁️ 구름신호 이슈 (매수신호 / 구름-5% 아래 / 신호가 5% 이내 초근접만)
+    cloud_issues = sorted(
+        [c for c in cloud_scans if c.triggered or c.below_cloud_minus5 or c.gap_to_signal_pct <= near_threshold_pct],
+        key=lambda x: (0 if x.triggered else (1 if x.below_cloud_minus5 else 2), x.gap_to_signal_pct),
+    )
+    lines.append("")
+    if cloud_issues:
+        lines.append(f"☁️ 구름신호 도달·초근접 ({len(cloud_issues)}건)")
+        for c in cloud_issues:
+            px_txt = f"${c.close:,.2f}" if c.currency == "USD" else f"{c.close:,.0f}원"
+            sig_txt = f"${c.signal_price:,.2f}" if c.currency == "USD" else f"{c.signal_price:,.0f}원"
+            stage_txt = f" · {c.stage}" if c.stage else ""
+            lines.append(
+                f"  • {c.name}: {px_txt} / 신호가 {sig_txt} ({c.gap_to_signal_pct:+.1f}%, RSI {c.rsi14:.0f}) — {c.status}{stage_txt}"
+            )
+    else:
+        lines.append("☁️ 구름신호 도달·초근접(5%내) 종목 없음")
+
+    # 4) 최근 7일 주간 알림 발생 요약
+    lines.append("")
+    if recent_alerts:
+        sl_cnt = sum(1 for a in recent_alerts if a.signal_type == "STOP_LOSS")
+        cl_cnt = sum(1 for a in recent_alerts if a.signal_type == "CLOUD_BUY")
+        lines.append(f"🗓️ 최근 7일 알림 이력: 총 {len(recent_alerts)}건 (손절 {sl_cnt}건 / 구름신호 {cl_cnt}건)")
+    else:
+        lines.append("🗓️ 최근 7일 신규 알림 이력 없음")
+
     return "\n".join(lines)
 
 

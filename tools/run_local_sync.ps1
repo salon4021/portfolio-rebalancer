@@ -6,14 +6,25 @@
     2) AES-256 암호화 웹 대시보드(docs/index.html) 생성 및 GitHub Pages 자동 푸시
 #>
 param(
-    [ValidateSet("monitor", "weekly", "dashboard-only")]
+    [ValidateSet("monitor", "weekly", "sunday-summary", "dashboard-only")]
     [string]$Mode = "monitor",
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Continue"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
+
+$logFile = Join-Path $Root "local_sync.log"
+$ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+
+# 주말(토·일)에는 monitor 매시간 알림·대시보드 푸시 완전 무음 (일요일 20시 sunday-summary만 실행)
+$dow = (Get-Date).DayOfWeek
+if ($Mode -eq "monitor" -and -not $Force -and ($dow -eq [DayOfWeek]::Saturday -or $dow -eq [DayOfWeek]::Sunday)) {
+    Add-Content -Path $logFile -Value "[$ts] SKIP weekend monitor ($dow)" -Encoding utf8
+    exit 0
+}
 
 # 1. 기존 시크릿 경로 및 환경변수 로드 (값은 절대 출력하지 않음)
 $env:PYTHONUTF8 = "1"
@@ -43,14 +54,13 @@ if (Test-Path $envFile) {
     }
 }
 
-$logFile = Join-Path $Root "local_sync.log"
-$ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 Add-Content -Path $logFile -Value "[$ts] START mode=$Mode dryRun=$DryRun" -Encoding utf8
 
-# 2. 알림 실행 (monitor 또는 weekly)
-if ($Mode -eq "monitor" -or $Mode -eq "weekly") {
+# 2. 알림 실행 (monitor / weekly / sunday-summary)
+if ($Mode -eq "monitor" -or $Mode -eq "weekly" -or $Mode -eq "sunday-summary") {
     $pyArgs = @("-X", "utf8", "main.py", "--mode", $Mode)
     if ($DryRun) { $pyArgs += "--dry-run" }
+    if ($Force -and $Mode -eq "monitor") { $pyArgs += "--force" }
     & python @pyArgs 2>&1 | Tee-Object -FilePath $logFile -Append
     if ($LASTEXITCODE -ne 0) {
         Add-Content -Path $logFile -Value "[$ts] ERROR main.py exit=$LASTEXITCODE" -Encoding utf8
