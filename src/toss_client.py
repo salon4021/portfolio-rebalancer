@@ -2,11 +2,14 @@
 """토스증권 OpenAPI 조회 전용 클라이언트 (GET only)."""
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
 import sys
+import tempfile
 import time
+from pathlib import Path
 from typing import Optional
 
 import requests
@@ -24,10 +27,15 @@ class TossClient:
         self._client_secret: Optional[str] = None
         self._token: Optional[str] = None
         self._token_expires_at: float = 0.0
+        self._token_cache_file: Optional[Path] = None
         self._last_call_time: float = 0.0
         self._load_credentials()
 
     def _load_credentials(self) -> None:
+        cache_env = os.environ.get("TOSS_TOKEN_CACHE_FILE", "").strip()
+        if cache_env:
+            self._token_cache_file = Path(cache_env)
+
         cid = os.environ.get("TOSS_CLIENT_ID", "").strip()
         csec = os.environ.get("TOSS_CLIENT_SECRET", "").strip()
         if cid and csec:
@@ -36,13 +44,57 @@ class TossClient:
             return
         cfg_file = os.environ.get("TOSS_CONFIG_FILE", "").strip()
         if cfg_file:
+            cfg_path = Path(cfg_file)
+            if self._token_cache_file is None:
+                # Aside toss_readonly.ps1과 동일한 디렉터리의 toss_token.json 공유
+                self._token_cache_file = cfg_path.parent / "toss_token.json"
             try:
-                with open(cfg_file, encoding="utf-8") as f:
+                with open(cfg_path, encoding="utf-8") as f:
                     data = json.load(f)
                 self._client_id = data.get("client_id", "").strip() or None
                 self._client_secret = data.get("client_secret", "").strip() or None
             except Exception:
                 pass
+
+    def _read_shared_token_cache(self) -> Optional[tuple[str, float]]:
+        """Aside toss_readonly.ps1과 공유하는 toss_token.json에서 유효한 토큰 읽기."""
+        if not self._token_cache_file or not self._token_cache_file.exists():
+            return None
+        try:
+            data = json.loads(self._token_cache_file.read_text(encoding="utf-8-sig"))
+            tok = str(data.get("access_token", "")).strip()
+            exp_raw = str(data.get("expires", "")).strip()
+            if not tok or not exp_raw:
+                return None
+            exp_dt = datetime.datetime.fromisoformat(exp_raw.replace("Z", "+00:00"))
+            exp_ts = exp_dt.timestamp()
+            if time.time() < exp_ts - _TOKEN_BUFFER_SECS:
+                return tok, exp_ts - _TOKEN_BUFFER_SECS
+        except Exception:
+            pass
+        return None
+
+    def _write_shared_token_cache(self, token: str, expires_in: int) -> None:
+        """공유 toss_token.json에 원자적으로 저장 (Aside와 동일 스키마)."""
+        if not self._token_cache_file:
+            return
+        try:
+            exp_dt = datetime.datetime.now().astimezone() + datetime.timedelta(seconds=expires_in)
+            payload = {"access_token": token, "expires": exp_dt.isoformat()}
+            parent = self._token_cache_file.parent
+            parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(dir=str(parent), prefix=".toss_tok_", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(payload, f)
+                os.replace(tmp_name, self._token_cache_file)
+            except Exception:
+                try:
+                    os.remove(tmp_name)
+                except OSError:
+                    pass
+        except Exception:
+            pass
 
     def is_configured(self) -> bool:
         return bool(self._client_id and self._client_secret)
@@ -68,12 +120,17 @@ class TossClient:
                 return False
             self._token = token
             self._token_expires_at = time.time() + expires_in - _TOKEN_BUFFER_SECS
+            self._write_shared_token_cache(token, expires_in)
             return True
         except Exception:
             return False
 
     def _ensure_token(self) -> bool:
         if self._token and time.time() < self._token_expires_at:
+            return True
+        cached = self._read_shared_token_cache()
+        if cached:
+            self._token, self._token_expires_at = cached
             return True
         self._token = None
         return self._fetch_token()
@@ -102,8 +159,13 @@ class TossClient:
                 timeout=10,
             )
             if resp.status_code == 401:
+                old_tok = self._token
                 self._invalidate_token()
-                if not self._fetch_token():
+                # 다른 프로세스(Aside)가 이미 새 토큰을 캐시에 썼는지 먼저 확인
+                cached = self._read_shared_token_cache()
+                if cached and cached[0] != old_tok:
+                    self._token, self._token_expires_at = cached
+                elif not self._fetch_token():
                     return None
                 self._rate_limit_wait()
                 resp = requests.get(

@@ -79,7 +79,7 @@ class TestWeekendSilenceAndSundaySummary(unittest.TestCase):
             recent_alerts=[AlertRecord("2026-12-04T04:48:00+00:00", "005930.KS", "STOP_LOSS", 85000.0)],
             as_of_kst="2026-12-06 20:00 KST",
         )
-        self.assertIn("일요일 종합 이슈 브리핑", txt)
+        self.assertIn("투자 브리핑 │ 주간 이슈", txt)
         self.assertIn("삼성전자", txt)
         self.assertIn("마이크로소프트", txt)
         self.assertNotIn("SOXX", txt)  # 23.8% 먼 대기 종목은 생략됨

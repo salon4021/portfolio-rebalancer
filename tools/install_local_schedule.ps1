@@ -1,9 +1,11 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows 작업 스케줄러에 토스 OpenAPI 실시간 동기화 작업 2개 등록:
-    - PortfolioRebalancer_Hourly : 매시간 15분 (손절·구름신호 감시 + 암호화 대시보드 웹 배포)
-    - PortfolioRebalancer_Weekly : 매주 월요일 08:30 (주간 리밸런싱 리포트 발송)
+    Aside B(오전 06:20 · 오후 16:00 시황/구름신호)와 중복 없이 공존하는
+    Windows 작업 스케줄러 3개 등록 (기존 Hourly/Weekly 중복 작업은 자동 제거):
+    - PortfolioRebalancer_WeekdayMorningDash : 월~금 06:25 (무음, 암호화 대시보드만 최신화)
+    - PortfolioRebalancer_WeekdayClose       : 월~금 16:05 (마감 손절 감시 + 대시보드 최신화, 구름신호 중복 Off)
+    - PortfolioRebalancer_SundaySummary      : 일요일 20:00 (주간 종합 이슈 브리핑 + 대시보드 최신화)
 #>
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -26,33 +28,39 @@ if (-not $hasPw) {
     Write-Host "[OK] .env에 DASHBOARD_PASSWORD 저장 완료 (.gitignore로 보호됨)" -ForegroundColor Green
 }
 
-$hourlyAction = New-ScheduledTaskAction -Execute "powershell.exe" `
+# 기존 중복 스케줄러(매시간 감시, 월요일 08:30 중복 리포트) 정리
+foreach ($old in @("PortfolioRebalancer_Hourly", "PortfolioRebalancer_Weekly")) {
+    if (Get-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $old -Confirm:$false
+        Write-Host "[CLEAN] 기존 중복 작업 제거: $old" -ForegroundColor Yellow
+    }
+}
+
+$weekdays = @("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+
+# 1) 월~금 06:25: 텔레그램 무음, 암호화 웹 대시보드만 최신화 (Aside 06:20 오전 브리핑 직후)
+$morningAction = New-ScheduledTaskAction -Execute "powershell.exe" `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$SyncScript`" -Mode dashboard-only" `
+    -WorkingDirectory $Root
+$morningTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $weekdays -At "06:25"
+Register-ScheduledTask -TaskName "PortfolioRebalancer_WeekdayMorningDash" -Action $morningAction -Trigger $morningTrigger -Settings $settings -Force | Out-Null
+
+# 2) 월~금 16:05: 국내장 마감 직후 손절 감시(구름신호 중복 Off) + 암호화 대시보드 최신화
+$closeAction = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$SyncScript`" -Mode monitor" `
     -WorkingDirectory $Root
+$closeTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $weekdays -At "16:05"
+Register-ScheduledTask -TaskName "PortfolioRebalancer_WeekdayClose" -Action $closeAction -Trigger $closeTrigger -Settings $settings -Force | Out-Null
 
-$hourlyTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date -Hour 0 -Minute 15 -Second 0) `
-    -RepetitionInterval (New-TimeSpan -Hours 1) `
-    -RepetitionDuration (New-TimeSpan -Days 3650)
-
-$weeklyAction = New-ScheduledTaskAction -Execute "powershell.exe" `
-    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$SyncScript`" -Mode weekly" `
-    -WorkingDirectory $Root
-
-$weeklyTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At "08:30"
-
+# 3) 일요일 20:00: 주간 종합 이슈 브리핑 (TAA·손절·리밸런싱·구름신호 이슈 압축) + 대시보드 최신화
 $sundayAction = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$SyncScript`" -Mode sunday-summary" `
     -WorkingDirectory $Root
-
 $sundayTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At "20:00"
-
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-
-Register-ScheduledTask -TaskName "PortfolioRebalancer_Hourly" -Action $hourlyAction -Trigger $hourlyTrigger -Settings $settings -Force | Out-Null
-Register-ScheduledTask -TaskName "PortfolioRebalancer_Weekly" -Action $weeklyAction -Trigger $weeklyTrigger -Settings $settings -Force | Out-Null
 Register-ScheduledTask -TaskName "PortfolioRebalancer_SundaySummary" -Action $sundayAction -Trigger $sundayTrigger -Settings $settings -Force | Out-Null
 
-Write-Host "[OK] Windows 작업 스케줄러 등록 완료:" -ForegroundColor Green
-Write-Host "  - PortfolioRebalancer_Hourly        : 평일(월~금) 매시간 15분 (토·일 자동 무음)"
-Write-Host "  - PortfolioRebalancer_SundaySummary : 매주 일요일 20:00 (종합 이슈 브리핑 발송)"
-Write-Host "  - PortfolioRebalancer_Weekly        : 매주 월요일 08:30 (주간 리밸런싱 리포트 발송)"
+Write-Host "[OK] 통합 Windows 작업 스케줄러 등록 완료 (토·일 20시 외 완전 무음):" -ForegroundColor Green
+Write-Host "  - PortfolioRebalancer_WeekdayMorningDash : 월~금 06:25 (무음, 웹 대시보드만 최신화)"
+Write-Host "  - PortfolioRebalancer_WeekdayClose       : 월~금 16:05 (마감 손절 감시 + 웹 대시보드 최신화)"
+Write-Host "  - PortfolioRebalancer_SundaySummary      : 일요일 20:00 (주간 종합 이슈 브리핑 + 웹 대시보드 최신화)"

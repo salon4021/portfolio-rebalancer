@@ -292,5 +292,27 @@ class TestAllowedPathEnforcement(unittest.TestCase):
             c._get("/api/v1/orders", {})
 
 
+    def test_shared_token_cache_reuse_avoids_refetch(self):
+        import datetime, tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "toss_token.json"
+            exp = (datetime.datetime.now().astimezone() + datetime.timedelta(minutes=30)).isoformat()
+            cache_path.write_text(json.dumps({"access_token": "shared-tok", "expires": exp}), encoding="utf-8")
+
+            env = {
+                "TOSS_CLIENT_ID": "cid",
+                "TOSS_CLIENT_SECRET": "csec",
+                "TOSS_TOKEN_CACHE_FILE": str(cache_path),
+            }
+            with patch.dict(os.environ, env, clear=True):
+                c = TossClient()
+                with patch("src.toss_client.requests.post") as mock_post:
+                    self.assertTrue(c._ensure_token())
+                    self.assertEqual(c._token, "shared-tok")
+                    mock_post.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

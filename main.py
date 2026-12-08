@@ -117,7 +117,7 @@ def run_sunday_summary(dry_run: bool = False) -> None:
     send_telegram_message(msg, dry_run=dry_run)
 
 
-def run_monitor(dry_run: bool = False, force: bool = False) -> None:
+def run_monitor(dry_run: bool = False, force: bool = False, include_cloud: bool = False) -> None:
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     today_str = now_utc.astimezone(KST).strftime("%Y-%m-%d %H:%M KST")
 
@@ -167,36 +167,37 @@ def run_monitor(dry_run: bool = False, force: bool = False) -> None:
                 )
             )
 
-    # 2) 구름신호 매수 감시
-    target_invest_total_krw = report.total_asset_krw * (report.applied_invest_ratio_pct / 100.0)
+    # 2) 구름신호 매수 감시 (기본 Off: Aside B의 cloud_scan.js와 중복 발송 방지, --include-cloud 시에만 발송)
     triggered_clouds: list[CloudSignalResult] = []
-    for item in watchlist:
-        if is_in_cooldown(item.ticker, "CLOUD_BUY", history, config.alert_cooldown_hours, now=now_utc):
-            continue
-        ohlcv = fetch_daily_ohlcv(item.ticker, item.category, period_days=140)
-        res = evaluate_cloud_signal(
-            item=item,
-            ohlcv=ohlcv,
-            exchange_rate_krw=fx_rate,
-            target_invest_total_krw=target_invest_total_krw,
-            available_cash_krw=report.cash_asset_krw,
-        )
-        if res and res.triggered:
-            triggered_clouds.append(res)
-
-    if triggered_clouds:
-        msg = format_cloud_signal_alert(triggered_clouds, today_str)
-        send_telegram_message(msg, dry_run=dry_run)
-        for s in triggered_clouds:
-            new_records.append(
-                AlertRecord(
-                    timestamp_iso=now_utc.isoformat(),
-                    ticker=s.ticker,
-                    signal_type="CLOUD_BUY",
-                    price=s.current_price_native,
-                    detail=s.detail,
-                )
+    if include_cloud:
+        target_invest_total_krw = report.total_asset_krw * (report.applied_invest_ratio_pct / 100.0)
+        for item in watchlist:
+            if is_in_cooldown(item.ticker, "CLOUD_BUY", history, config.alert_cooldown_hours, now=now_utc):
+                continue
+            ohlcv = fetch_daily_ohlcv(item.ticker, item.category, period_days=140)
+            res = evaluate_cloud_signal(
+                item=item,
+                ohlcv=ohlcv,
+                exchange_rate_krw=fx_rate,
+                target_invest_total_krw=target_invest_total_krw,
+                available_cash_krw=report.cash_asset_krw,
             )
+            if res and res.triggered:
+                triggered_clouds.append(res)
+
+        if triggered_clouds:
+            msg = format_cloud_signal_alert(triggered_clouds, today_str)
+            send_telegram_message(msg, dry_run=dry_run)
+            for s in triggered_clouds:
+                new_records.append(
+                    AlertRecord(
+                        timestamp_iso=now_utc.isoformat(),
+                        ticker=s.ticker,
+                        signal_type="CLOUD_BUY",
+                        price=s.current_price_native,
+                        detail=s.detail,
+                    )
+                )
 
     if new_records and not dry_run:
         store.append_alerts(new_records)
@@ -215,6 +216,7 @@ def main() -> int:
     )
     parser.add_argument("--dry-run", action="store_true", help="텔레그램 미발송, 콘솔 출력만 수행")
     parser.add_argument("--force", action="store_true", help="주말 무음 정책을 무시하고 monitor 강제 실행")
+    parser.add_argument("--include-cloud", action="store_true", help="monitor 모드에서 구름신호 텔레그램 발송 포함 (기본 Off)")
     args = parser.parse_args()
 
     if args.mode == "weekly":
@@ -222,7 +224,7 @@ def main() -> int:
     elif args.mode == "sunday-summary":
         run_sunday_summary(dry_run=args.dry_run)
     else:
-        run_monitor(dry_run=args.dry_run, force=args.force)
+        run_monitor(dry_run=args.dry_run, force=args.force, include_cloud=args.include_cloud)
     return 0
 
 

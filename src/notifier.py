@@ -27,7 +27,7 @@ def _fmt_qty(qty: float, category: str) -> str:
 def format_weekly_report(report: PortfolioReport) -> str:
     """주간 리밸런싱 텔레그램 리포트 생성."""
     lines: list[str] = [
-        f"📊 [주간 포트폴리오 리밸런싱 리포트] {report.as_of_date}",
+        f"📊 [투자 브리핑 │ 주간 리밸런싱] {report.as_of_date}",
         f"환율: {report.exchange_rate_krw:,.1f}원/USD",
         "━━━━━━━━━━━━━━━━━━",
         f"💰 전체자산: {_fmt_krw(report.total_asset_krw)}",
@@ -84,7 +84,7 @@ def format_weekly_report(report: PortfolioReport) -> str:
 def format_stop_loss_alert(items: list[EvaluatedHolding], as_of_date: str) -> str:
     """손절선 도달 긴급 텔레그램 알림 생성."""
     lines = [
-        f"🚨 [손절선 도달 알림] {as_of_date}",
+        f"🚨 [투자 브리핑 │ 마감 손절] {as_of_date}",
         "━━━━━━━━━━━━━━━━━━",
     ]
     for e in items:
@@ -145,7 +145,7 @@ def format_sunday_issues_summary(
         gap_txt = "권장 비율 범위 이내"
 
     lines: list[str] = [
-        f"📌 [일요일 종합 이슈 브리핑] {as_of_kst}",
+        f"📌 [투자 브리핑 │ 주간 이슈] {as_of_kst}",
         "━━━━━━━━━━━━━━━━━━",
         f"💰 전체자산: {_fmt_krw(report.total_asset_krw)} (환율 {report.exchange_rate_krw:,.1f}원)",
         f"  • 투자 {report.actual_invest_ratio_pct:.1f}% ({report.invest_pnl_pct:+.1f}%) / 현금 {report.actual_cash_ratio_pct:.1f}%",
